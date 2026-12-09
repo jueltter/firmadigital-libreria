@@ -1,0 +1,86 @@
+name: Build and Publish
+
+on:
+  push:
+    tags:
+      # Broad glob filter; exact SemVer and RC regex is enforced in the validate job
+      - '[0-9]*.[0-9]*.[0-9]*'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    outputs:
+      should_run: ${{ steps.check.outputs.should_run }}
+    steps:
+      - name: Validate trigger ref
+        id: check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          RELEASE_REGEX='^[0-9]+\.[0-9]+\.[0-9]+$'
+          CANDIDATE_REGEX='^[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$'
+
+          if [[ "$EVENT_NAME" == "push" && "$REF_TYPE" == "tag" ]]; then
+            if [[ "$REF_NAME" =~ $RELEASE_REGEX || "$REF_NAME" =~ $CANDIDATE_REGEX ]]; then
+              echo "should_run=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "Tag '$REF_NAME' does not match release or candidate regex. Skipping."
+              echo "should_run=false" >> "$GITHUB_OUTPUT"
+            fi
+          elif [[ "$EVENT_NAME" == "workflow_dispatch" && "$REF_TYPE" == "branch" ]]; then
+            if [[ "$REF_NAME" != "$DEFAULT_BRANCH" && "$REF_NAME" != "qa" ]]; then
+              echo "should_run=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "Manual runs are not allowed on '$REF_NAME'. Skipping."
+              echo "should_run=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "Unsupported ref type '$REF_TYPE' for event '$EVENT_NAME'. Skipping."
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build_publish:
+    needs: validate
+    if: needs.validate.outputs.should_run == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    defaults:
+      run:
+        working-directory: minka-firmadigital-libreria
+    steps:
+      - name: Checkout repository and submodule
+        uses: actions/checkout@v7
+        with:
+          submodules: true
+          # If firmadigital-libreria is a private repo, uncomment and provide a PAT or GitHub App token:
+          # token: ${{ secrets.SUBMODULE_TOKEN }}
+
+      - name: Set up JDK 17 and Maven authentication
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+          cache-dependency-path: minka-firmadigital-libreria/pom.xml
+          server-id: github
+          server-username-env-var: GITHUB_ACTOR
+          server-password-env-var: GITHUB_TOKEN
+
+      - name: Build and deploy package to GitHub Packages
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          REPO_LOWER="${GITHUB_REPOSITORY,,}"
+          mvn -B -DskipTests \
+            -Dmaven.compiler.source=17 \
+            -Dmaven.compiler.target=17 \
+            -DaltDeploymentRepository="github::https://maven.pkg.github.com/${REPO_LOWER}" \
+            deploy
