@@ -1,0 +1,3 @@
+[submodule "minka-firmadigital-libreria"]
+	path = minka-firmadigital-libreria
+	url = git@github.com:jueltter/minka-firmadigital-libreria.git
